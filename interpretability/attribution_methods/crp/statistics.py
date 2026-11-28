@@ -123,8 +123,10 @@ class Statistics:
         pbar = tqdm(total=len(path_list), dynamic_ncols=True)
 
         for path in path_list:
-
-            l_name, filename = path.split("/")[-2:]
+            try:
+                l_name, filename = path.split("/")[-2:]
+            except:
+                l_name, filename = path.split("\\")[-2:]
             target = filename.split("_")[0]
 
             d_c_sorted = np.load(path + "data.npy")
