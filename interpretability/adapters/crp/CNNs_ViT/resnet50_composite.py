@@ -8,6 +8,14 @@ def get_resnet50_composite():
         canonizers=[PUREResNetCanonizer()],
     )
 
+def get_resnet50_reference_composite(layer=None):
+    return ReferenceEpsilonPlusFlat(
+        canonizers=[PUREResNetCanonizer()],
+        skip_layer=layer,
+        epsilon=1e-6,
+        zero_params=["bias"],
+    )
+
 class ReferenceEpsilonPlusFlat(EpsilonPlusFlat):
     """
     For resnet_50
