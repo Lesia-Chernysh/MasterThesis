@@ -2,7 +2,7 @@ import kagglehub
 from numpy.random import _generator
 from torch.utils.data import Dataset
 from torchvision.datasets import ImageFolder
-
+import torch
 
 class ImagenetMini(Dataset):
     def __init__(self, wordnet_ids_to_classes_path, transform=None):
@@ -75,13 +75,33 @@ class ImagenetMini(Dataset):
 
 
 class ImagenetMiniPredLabels(ImagenetMini):
-    def __init__(self, wordnet_ids_to_classes_path, predicted_labels):
-        super().__init__(wordnet_ids_to_classes_path)
-        self.predicted_labels = predicted_labels
+    def __init__(
+        self,
+        wordnet_ids_to_classes_path,
+        predicted_labels,
+        transform=None,
+    ):
+        super().__init__(
+            wordnet_ids_to_classes_path,
+            transform=transform,
+        )
+
+        self.predicted_labels = torch.as_tensor(
+            predicted_labels,
+            dtype=torch.long,
+        ).flatten()
+
+        if len(self.predicted_labels) < len(self.dataset):
+            raise ValueError(
+                "Not enough predicted labels: "
+                f"{len(self.predicted_labels)} predictions for "
+                f"{len(self.dataset)} images."
+            )
 
     def __getitem__(self, idx):
         image, _ = self.dataset[idx]
-        return image, self.predicted_labels[idx]
+        target = int(self.predicted_labels[idx])
+        return image, target
 
 
 class ImagenetMiniVQA(Dataset):
