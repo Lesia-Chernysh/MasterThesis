@@ -163,52 +163,77 @@ def vis_img_heatmap(data_batch, heatmaps, rf=False, crop_th=0.1, kernel_size=19,
         
     return img_list, heat_list
 
-
-def imgify(image: Union[Image.Image, torch.Tensor, np.ndarray], cmap: str = "bwr", vmin=None, vmax=None, symmetric=False, level=1.0, grid=False, gridfill=None, resize:int=None,
-        padding=False) -> Image.Image:
-    """
-    Convenient wrapper around zennit.image.imgify supporting tensors, numpy arrays and PIL Images. Allows resizing while keeping the aspect
-    ratio intact and padding to a square shape.
-
-    Parameters:
-    ----------
-    image: torch.Tensor, np.ndarray or PIL Image
-        With 2 dimensions greyscale, or 3 dimensions with 1 or 3 values in the first or last dimension (color).
-    resize: None or int
-        If None, no resizing is applied. If int, sets the maximal aspect ratio of the image.
-    padding: boolean
-        If True, pads the image into a square shape by setting the alpha channel to zero outside the image.
-    vmin: float or obj:numpy.ndarray
-        Manual minimum value of the array. Overrides the used norm's minimum value.
-    vmax: float or obj:numpy.ndarray
-        Manual maximum value of the array. Overrides the used norm's maximum value.
-    cmap: str or ColorMap
-        String to specify a built-in color map, code used to create a new color map, or a ColorMap instance, which will be used to create a palette. The color map will only be applied for arrays with only a single color channel. The color will be specified as a palette in the PIL Image.
-    
-    Returns:
-    --------
-    image: PIL.Image object
-    """
+def imgify(
+    image: Union[Image.Image, torch.Tensor, np.ndarray],
+    cmap: str = "bwr",
+    vmin=None,
+    vmax=None,
+    symmetric=False,
+    level=1.0,
+    grid=False,
+    gridfill=None,
+    resize: int = None,
+    padding=False,
+) -> Image.Image:
 
     if isinstance(image, torch.Tensor):
-        img = zimage.imgify(image.detach().cpu(), cmap=cmap, vmin=vmin, vmax=vmax, symmetric=symmetric, level=level, grid=grid, gridfill=gridfill)
+        img = zimage.imgify(
+            image.detach().cpu(),
+            cmap=cmap,
+            vmin=vmin,
+            vmax=vmax,
+            symmetric=symmetric,
+            level=level,
+            grid=grid,
+            gridfill=gridfill,
+        )
+
     elif isinstance(image, np.ndarray):
-        img = zimage.imgify(image, cmap=cmap, vmin=vmin, vmax=vmax, symmetric=symmetric, level=level, grid=grid, gridfill=gridfill)
+        img = zimage.imgify(
+            image,
+            cmap=cmap,
+            vmin=vmin,
+            vmax=vmax,
+            symmetric=symmetric,
+            level=level,
+            grid=grid,
+            gridfill=gridfill,
+        )
+
     elif isinstance(image, Image.Image):
         img = image
+
     else:
-        raise TypeError("Only PIL.Image, torch.Tensor or np.ndarray types are supported!")
+        raise TypeError(
+            "Only PIL.Image, torch.Tensor or np.ndarray types are supported!"
+        )
+
+    # FIX: Ensure compatibility with Pillow's palette handling
+    if img.palette is not None:
+        palette = img.palette.palette
+
+        if isinstance(palette, np.ndarray):
+            img.palette.palette = (
+                palette.astype(np.uint8).ravel().tobytes()
+            )
+            img.palette.dirty = 1
 
     if resize:
-        ratio = resize/max(img.size)
-        new_size = tuple([int(x*ratio) for x in img.size])
+        ratio = resize / max(img.size)
+        new_size = tuple([int(x * ratio) for x in img.size])
         img = img.resize(new_size, Image.NEAREST)
 
     if padding:
         max_size = resize if resize else max(img.size)
         new_im = Image.new("RGBA", (max_size, max_size))
         new_im.putalpha(0)
-        new_im.paste(img, ((max_size-img.size[0])//2, (max_size-img.size[1])//2))
+        new_im.paste(
+            img,
+            (
+                (max_size - img.size[0]) // 2,
+                (max_size - img.size[1]) // 2,
+            ),
+        )
         img = new_im
 
     return img
