@@ -173,6 +173,25 @@ class CondAttributionCNNAdapter(CondAttribution):
                 _ = modified(data)
                 pred = layer_out[start_layer]
 
+                # Hugging Face image-classification models return
+                # ImageClassifierOutput rather than the logits tensor directly.
+                if hasattr(pred, "logits"):
+                    pred = pred.logits
+                elif isinstance(pred, dict):
+                    if "logits" not in pred:
+                        raise TypeError(
+                            "Model returned a dictionary without a 'logits' entry."
+                        )
+                    pred = pred["logits"]
+                elif isinstance(pred, (tuple, list)):
+                    pred = pred[0]
+
+                if not isinstance(pred, torch.Tensor):
+                    raise TypeError(
+                        "CRP requires tensor logits, but the model returned "
+                        f"{type(pred).__name__}."
+                    )
+
                 #print("START LAYER")
                 #print("pred:", pred.shape,
                 #      "nan:", torch.isnan(pred).any().item(),
@@ -201,6 +220,25 @@ class CondAttributionCNNAdapter(CondAttribution):
 
             else:
                 pred = modified(data)
+
+                # Hugging Face image-classification models return
+                # ImageClassifierOutput rather than the logits tensor directly.
+                if hasattr(pred, "logits"):
+                    pred = pred.logits
+                elif isinstance(pred, dict):
+                    if "logits" not in pred:
+                        raise TypeError(
+                            "Model returned a dictionary without a 'logits' entry."
+                        )
+                    pred = pred["logits"]
+                elif isinstance(pred, (tuple, list)):
+                    pred = pred[0]
+
+                if not isinstance(pred, torch.Tensor):
+                    raise TypeError(
+                        "CRP requires tensor logits, but the model returned "
+                        f"{type(pred).__name__}."
+                    )
 
                 #print(
                 #    "prediction:",
@@ -331,11 +369,51 @@ class CondAttributionCNNAdapter(CondAttribution):
             if start_layer:
                 _ = modified(data_batch)
                 pred = layer_out[start_layer]
+
+
+                # Hugging Face image-classification models return
+                # ImageClassifierOutput rather than the logits tensor directly.
+                if hasattr(pred, "logits"):
+                    pred = pred.logits
+                elif isinstance(pred, dict):
+                    if "logits" not in pred:
+                        raise TypeError(
+                            "Model returned a dictionary without a 'logits' entry."
+                        )
+                    pred = pred["logits"]
+                elif isinstance(pred, (tuple, list)):
+                    pred = pred[0]
+
+                if not isinstance(pred, torch.Tensor):
+                    raise TypeError(
+                        "CRP requires tensor logits, but the model returned "
+                        f"{type(pred).__name__}."
+                    )
+
                 if start_layer in cond_l_names:
                     cond_l_names.remove(start_layer)
 
             else:
                 pred = modified(data_batch)
+
+                # Hugging Face image-classification models return
+                # ImageClassifierOutput rather than the logits tensor directly.
+                if hasattr(pred, "logits"):
+                    pred = pred.logits
+                elif isinstance(pred, dict):
+                    if "logits" not in pred:
+                        raise TypeError(
+                            "Model returned a dictionary without a 'logits' entry."
+                        )
+                    pred = pred["logits"]
+                elif isinstance(pred, (tuple, list)):
+                    pred = pred[0]
+
+                if not isinstance(pred, torch.Tensor):
+                    raise TypeError(
+                        "CRP requires tensor logits, but the model returned "
+                        f"{type(pred).__name__}."
+                    )
 
             if verbose:
                 pbar = tqdm(total=batches, dynamic_ncols=True)
