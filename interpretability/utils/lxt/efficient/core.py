@@ -14,7 +14,7 @@
 #   https://github.com/rachtibat/LRP-eXplains-Transformers/blob/main/LICENSE
 #
 from warnings import warn
-from lxt.efficient.models import get_default_map
+from interpretability.utils.lxt.efficient.models import get_default_map
 
 
 def monkey_patch(module, patch_map=None, verbose=False):

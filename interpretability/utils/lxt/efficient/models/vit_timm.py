@@ -6,7 +6,7 @@ from timm.layers import maybe_add_mask, resolve_self_attn_mask
 from timm.layers.attention import Attention
 from timm.layers.norm import LayerNorm as TimmLayerNorm
 
-from lxt.efficient.patches import (
+from interpretability.utils.lxt.efficient.patches import (
     dropout_forward,
     layer_norm_forward,
     non_linear_forward,

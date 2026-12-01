@@ -1,7 +1,7 @@
 from functools import partial
 from torchvision.models import vision_transformer
 
-from lxt.efficient.patches import patch_method, non_linear_forward, layer_norm_forward, cp_multi_head_attention_forward
+from interpretability.utils.lxt.efficient.patches import patch_method, non_linear_forward, layer_norm_forward, cp_multi_head_attention_forward
 
 # AttnLRP outside the attention mechanism & CP-LRP inside the attention mechnism is easier to tune for gamma
 cp_LRP = {

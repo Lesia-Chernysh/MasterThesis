@@ -20,7 +20,7 @@ try:
     from zennit.core import ParamMod, stabilize, BasicHook
 except ImportError:
     warn("'zennit' library is not available. Please install it to use for vision transformers.")
-from lxt.efficient.patches import patch_method
+from interpretability.utils.lxt.efficient.patches import patch_method
 
 
 def forward(self, module, input, output):

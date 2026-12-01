@@ -44,8 +44,8 @@ import sys
 from functools import partial
 import transformers.models.vilt.modeling_vilt as modeling_vilt
 
-from lxt.efficient.rules import divide_gradient, identity_rule_implicit
-from lxt.efficient.patches import patch_method, replace_module, layer_norm_forward, dropout_forward, non_linear_forward
+from interpretability.utils.lxt.efficient.rules import divide_gradient, identity_rule_implicit
+from interpretability.utils.lxt.efficient.patches import patch_method, replace_module, layer_norm_forward, dropout_forward, non_linear_forward
 
 from zennit.composites import LayerMapComposite
 import zennit.rules as z_rules

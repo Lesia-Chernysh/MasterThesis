@@ -16,7 +16,7 @@
 import sys
 import torch
 from warnings import warn
-from lxt.efficient.rules import stop_gradient, divide_gradient, identity_rule_implicit
+from interpretability.utils.lxt.efficient.rules import stop_gradient, divide_gradient, identity_rule_implicit
 
 
 def check_already_patched(target_fn, new_fn):

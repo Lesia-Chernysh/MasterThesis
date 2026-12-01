@@ -4,8 +4,8 @@ from transformers.models.qwen2_5_vl import modeling_qwen2_5_vl
 from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLMLP, Qwen2MLP
 from transformers.models.qwen2.modeling_qwen2 import Qwen2RMSNorm # in transformers v5 this will be Qwen2_5_VLRMSNorm
 
-from lxt.efficient.patches import patch_method, patch_attention, patch_cp_attention
-from lxt.efficient.patches import rms_norm_forward, gated_mlp_forward, cp_gated_mlp_forward, dropout_forward, non_linear_forward	
+from interpretability.utils.lxt.efficient.patches import patch_method, patch_attention, patch_cp_attention
+from interpretability.utils.lxt.efficient.patches import rms_norm_forward, gated_mlp_forward, cp_gated_mlp_forward, dropout_forward, non_linear_forward
 
 attnLRP = {
     Qwen2MLP: partial(patch_method, gated_mlp_forward),
