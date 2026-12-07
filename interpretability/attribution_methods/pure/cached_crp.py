@@ -316,13 +316,28 @@ class CachedCRPPURE:
         if images is not None:
             stored_images, image_encoding = _encode_images(images)
 
-        virtual_neurons = {
-            int(cluster_id): {
-                "positions": torch.flatnonzero(labels == cluster_id),
-                "reference_indices": torch.from_numpy(reference_indices)[labels == cluster_id],
+        reference_indices_tensor = torch.as_tensor(
+            reference_indices,
+            dtype=torch.long,
+        )
+
+        virtual_neurons = {}
+
+        for cluster_id in range(self.n_clusters):
+            cluster_mask = labels.eq(cluster_id)
+
+            cluster_positions = torch.where(
+                cluster_mask
+            )[0]
+
+            virtual_neurons[int(cluster_id)] = {
+                "positions": cluster_positions,
+                "reference_indices": (
+                    reference_indices_tensor[
+                        cluster_mask
+                    ]
+                ),
             }
-            for cluster_id in range(self.n_clusters)
-        }
         artifact = {
             "format_version": 1,
             "layer": layer_name,
