@@ -13,16 +13,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
 from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
 from zennit.core import Composite
 
 from interpretability.attribution_methods.crp.helper import load_maximization
 
 INPUT_LAYER = "__input__"
+ClusterCount = int | Literal["auto"]
 
 
 def _normalise_top_neurons(
@@ -112,6 +114,10 @@ class CachedCRPPURE:
     reference_mode:
         ``"activation"`` reproduces original PURE (ActMax references).
         ``"relevance"`` clusters the RelMax references from the CRP experiment.
+    n_clusters:
+        A fixed number of virtual neurons, or ``"auto"`` to select the number
+        with a silhouette-score search. Automatic mode may return one virtual
+        neuron when the references do not support a reliable split.
     """
 
     def __init__(
@@ -121,21 +127,37 @@ class CachedCRPPURE:
         *,
         inspection_layers: Mapping[str, str] | None = None,
         reference_mode: str = "activation",
-        n_clusters: int = 2,
+        n_clusters: ClusterCount = 2,
         n_references: int | None = None,
         batch_size: int = 8,
         random_state: int = 123,
         store_images: bool = True,
         composite_factory: Callable[[str], Composite] | None = None,
+        max_auto_clusters: int = 6,
+        min_cluster_size: int = 3,
+        min_auto_silhouette: float = 0.1,
     ):
         if reference_mode not in {"activation", "relevance"}:
             raise ValueError("reference_mode must be 'activation' or 'relevance'.")
-        if n_clusters < 2:
-            raise ValueError("n_clusters must be at least 2.")
+        if n_clusters != "auto" and (
+            not isinstance(n_clusters, int)
+            or isinstance(n_clusters, bool)
+            or n_clusters < 2
+        ):
+            raise ValueError("n_clusters must be an integer >= 2 or 'auto'.")
         if batch_size < 1:
             raise ValueError("batch_size must be positive.")
-        if n_references is not None and n_references < n_clusters:
-            raise ValueError("n_references cannot be smaller than n_clusters.")
+        if max_auto_clusters < 2:
+            raise ValueError("max_auto_clusters must be at least 2.")
+        if min_cluster_size < 2:
+            raise ValueError("min_cluster_size must be at least 2.")
+        if not -1.0 <= min_auto_silhouette <= 1.0:
+            raise ValueError("min_auto_silhouette must be between -1 and 1.")
+        if n_references is not None:
+            if n_references < 1:
+                raise ValueError("n_references must be positive.")
+            if n_clusters != "auto" and n_references < n_clusters:
+                raise ValueError("n_references cannot be smaller than n_clusters.")
 
         self.fv = feature_visualization
         self.output_path = Path(output_path)
@@ -148,6 +170,9 @@ class CachedCRPPURE:
         self.random_state = random_state
         self.store_images = store_images
         self.composite_factory = composite_factory or (lambda _layer: Composite())
+        self.max_auto_clusters = int(max_auto_clusters)
+        self.min_cluster_size = int(min_cluster_size)
+        self.min_auto_silhouette = float(min_auto_silhouette)
 
     @property
     def maximization_path(self) -> Path:
@@ -192,7 +217,11 @@ class CachedCRPPURE:
         result = result[result >= 0]
         if self.n_references is not None:
             result = result[: self.n_references]
-        if len(result) < self.n_clusters:
+        if len(result) == 0:
+            raise ValueError(
+                f"{layer_name}[{neuron_id}] has no valid cached references."
+            )
+        if self.n_clusters != "auto" and len(result) < self.n_clusters:
             raise ValueError(
                 f"{layer_name}[{neuron_id}] has {len(result)} valid cached "
                 f"references, fewer than n_clusters={self.n_clusters}."
@@ -201,6 +230,216 @@ class CachedCRPPURE:
 
     def artifact_path(self, layer_name: str, neuron_id: int) -> Path:
         return self.output_path / layer_name / f"neuron_{neuron_id}.pt"
+
+    @property
+    def clustering_configuration(self) -> dict[str, Any]:
+        """Return the settings that determine the virtual-neuron partition."""
+        return {
+            "n_clusters": self.n_clusters,
+            "max_auto_clusters": self.max_auto_clusters,
+            "min_cluster_size": self.min_cluster_size,
+            "min_auto_silhouette": self.min_auto_silhouette,
+            "random_state": self.random_state,
+        }
+
+    def _existing_artifact_is_compatible(self, output_file: Path) -> bool:
+        """Prevent a different clustering mode from silently reusing a cache."""
+        artifact = torch.load(output_file, map_location="cpu", weights_only=False)
+        saved_configuration = artifact.get("clustering", {}).get("configuration")
+        if saved_configuration is not None:
+            return saved_configuration == self.clustering_configuration
+
+        # Version-1 artifacts predate automatic detection. They can only be
+        # reused for a fixed cluster count matching their stored centers.
+        centers = artifact.get("cluster_centers")
+        return (
+            self.n_clusters != "auto"
+            and torch.is_tensor(centers)
+            and centers.ndim >= 1
+            and centers.shape[0] == self.n_clusters
+        )
+
+    @staticmethod
+    def _single_cluster(
+        features: torch.Tensor,
+        *,
+        reason: str,
+        mode: str,
+        candidate_scores: Mapping[int, Any] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        labels = torch.zeros(len(features), dtype=torch.long)
+        centers = features.mean(dim=0, keepdim=True)
+        metadata = {
+            "mode": mode,
+            "effective_n_clusters": 1,
+            "silhouette_score": None,
+            "cluster_sizes": [len(features)],
+            "candidate_scores": dict(candidate_scores or {}),
+            "reason": reason,
+        }
+        return labels, centers, metadata
+
+    def _cluster_features(
+        self,
+        features: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        """Cluster PURE features using either a fixed or detected count."""
+        features = features.detach().cpu().float()
+        if features.ndim != 2:
+            raise ValueError(
+                "PURE clustering expects [references, features], received "
+                f"{tuple(features.shape)}."
+            )
+        if len(features) == 0:
+            raise ValueError("Cannot cluster an empty PURE feature tensor.")
+        if not torch.isfinite(features).all():
+            raise FloatingPointError("PURE features contain non-finite values.")
+
+        feature_array = features.numpy()
+        n_samples = len(feature_array)
+        n_distinct = len(np.unique(feature_array, axis=0))
+        mode = "auto" if self.n_clusters == "auto" else "fixed"
+
+        if n_samples < 2:
+            labels, centers, metadata = self._single_cluster(
+                features,
+                reason="Only one reference is available.",
+                mode=mode,
+            )
+        elif n_distinct < 2:
+            labels, centers, metadata = self._single_cluster(
+                features,
+                reason="All PURE feature vectors are identical.",
+                mode=mode,
+            )
+        elif self.n_clusters != "auto":
+            effective_count = min(self.n_clusters, n_samples, n_distinct)
+            if effective_count < 2:
+                labels, centers, metadata = self._single_cluster(
+                    features,
+                    reason="The fixed clustering can form only one cluster.",
+                    mode=mode,
+                )
+            else:
+                clusterer = KMeans(
+                    n_clusters=effective_count,
+                    n_init=20,
+                    random_state=self.random_state,
+                )
+                labels_array = clusterer.fit_predict(feature_array)
+                unique_labels, counts = np.unique(labels_array, return_counts=True)
+                if len(unique_labels) < 2:
+                    labels, centers, metadata = self._single_cluster(
+                        features,
+                        reason="KMeans collapsed to one distinct cluster.",
+                        mode=mode,
+                    )
+                else:
+                    labels = torch.from_numpy(labels_array).long()
+                    centers = torch.from_numpy(clusterer.cluster_centers_).float()
+                    score = (
+                        float(silhouette_score(feature_array, labels_array))
+                        if len(unique_labels) < n_samples
+                        else None
+                    )
+                    metadata = {
+                        "mode": mode,
+                        "effective_n_clusters": len(unique_labels),
+                        "silhouette_score": score,
+                        "cluster_sizes": counts.tolist(),
+                        "candidate_scores": {},
+                        "reason": None,
+                    }
+        else:
+            maximum_count = min(
+                self.max_auto_clusters,
+                n_distinct,
+                n_samples - 1,
+                n_samples // self.min_cluster_size,
+            )
+            candidate_scores: dict[int, dict[str, Any]] = {}
+            best: dict[str, Any] | None = None
+
+            for candidate_count in range(2, maximum_count + 1):
+                clusterer = KMeans(
+                    n_clusters=candidate_count,
+                    n_init=20,
+                    random_state=self.random_state,
+                )
+                labels_array = clusterer.fit_predict(feature_array)
+                unique_labels, counts = np.unique(labels_array, return_counts=True)
+
+                if len(unique_labels) != candidate_count:
+                    candidate_scores[candidate_count] = {
+                        "valid": False,
+                        "reason": "KMeans collapsed clusters.",
+                        "cluster_sizes": counts.tolist(),
+                    }
+                    continue
+                if int(counts.min()) < self.min_cluster_size:
+                    candidate_scores[candidate_count] = {
+                        "valid": False,
+                        "reason": "A cluster is smaller than min_cluster_size.",
+                        "cluster_sizes": counts.tolist(),
+                    }
+                    continue
+
+                score = float(silhouette_score(feature_array, labels_array))
+                candidate_scores[candidate_count] = {
+                    "valid": True,
+                    "silhouette_score": score,
+                    "cluster_sizes": counts.tolist(),
+                }
+                if best is None or score > best["score"]:
+                    best = {
+                        "score": score,
+                        "labels": labels_array.copy(),
+                        "centers": clusterer.cluster_centers_.copy(),
+                        "cluster_sizes": counts.tolist(),
+                        "n_clusters": candidate_count,
+                    }
+
+            if best is None:
+                labels, centers, metadata = self._single_cluster(
+                    features,
+                    reason=(
+                        "No candidate split satisfied the sample and minimum-"
+                        "cluster-size constraints."
+                    ),
+                    mode=mode,
+                    candidate_scores=candidate_scores,
+                )
+            elif best["score"] < self.min_auto_silhouette:
+                labels, centers, metadata = self._single_cluster(
+                    features,
+                    reason=(
+                        f"Best silhouette {best['score']:.4f} is below "
+                        f"min_auto_silhouette={self.min_auto_silhouette:.4f}."
+                    ),
+                    mode=mode,
+                    candidate_scores=candidate_scores,
+                )
+                metadata["best_rejected_silhouette"] = best["score"]
+            else:
+                labels = torch.from_numpy(best["labels"]).long()
+                centers = torch.from_numpy(best["centers"]).float()
+                metadata = {
+                    "mode": mode,
+                    "effective_n_clusters": best["n_clusters"],
+                    "silhouette_score": best["score"],
+                    "cluster_sizes": best["cluster_sizes"],
+                    "candidate_scores": candidate_scores,
+                    "reason": None,
+                }
+
+        metadata.update(
+            {
+                "configuration": self.clustering_configuration,
+                "n_samples": n_samples,
+                "n_distinct_points": n_distinct,
+            }
+        )
+        return labels, centers, metadata
 
     def _load_reference_batch(self, indices: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         raw_images, _ = self.fv.get_data_concurrently(indices, preprocessing=False)
@@ -292,7 +531,13 @@ class CachedCRPPURE:
     ) -> Path:
         output_file = self.artifact_path(layer_name, neuron_id)
         if output_file.exists() and not overwrite:
-            return output_file
+            if self._existing_artifact_is_compatible(output_file):
+                return output_file
+            raise ValueError(
+                f"Existing PURE artifact {output_file} was produced with a "
+                "different clustering configuration. Rerun with overwrite=True "
+                "or choose a different output_path."
+            )
 
         reference_indices = self.cached_reference_indices(layer_name, neuron_id)
         inspection_layer = self.inspection_layer_for(layer_name)
@@ -304,12 +549,13 @@ class CachedCRPPURE:
                 f"PURE features for {layer_name}[{neuron_id}] contain non-finite values."
             )
 
-        clusterer = KMeans(
-            n_clusters=self.n_clusters,
-            n_init=20,
-            random_state=self.random_state,
+        labels, cluster_centers, clustering = self._cluster_features(features)
+        effective_n_clusters = clustering["effective_n_clusters"]
+        print(
+            f"    detected {effective_n_clusters} virtual neuron(s)"
+            f"; silhouette={clustering['silhouette_score']}",
+            flush=True,
         )
-        labels = torch.from_numpy(clusterer.fit_predict(features.numpy())).long()
 
         stored_images = None
         image_encoding = None
@@ -323,7 +569,7 @@ class CachedCRPPURE:
 
         virtual_neurons = {}
 
-        for cluster_id in range(self.n_clusters):
+        for cluster_id in sorted(int(value) for value in torch.unique(labels)):
             cluster_mask = labels.eq(cluster_id)
 
             cluster_positions = torch.where(
@@ -339,7 +585,7 @@ class CachedCRPPURE:
                 ),
             }
         artifact = {
-            "format_version": 1,
+            "format_version": 2,
             "layer": layer_name,
             "neuron_id": int(neuron_id),
             "activation_score": activation_score,
@@ -348,7 +594,10 @@ class CachedCRPPURE:
             "reference_indices": torch.from_numpy(reference_indices.copy()),
             "pure_features": features,
             "cluster_labels": labels,
-            "cluster_centers": torch.from_numpy(clusterer.cluster_centers_).float(),
+            "cluster_centers": cluster_centers,
+            "clustering": clustering,
+            "requested_n_clusters": self.n_clusters,
+            "effective_n_clusters": effective_n_clusters,
             "virtual_neurons": virtual_neurons,
             "reference_images": stored_images,
             "image_encoding": image_encoding,

@@ -34,6 +34,46 @@ pure = CachedCRPPURE(
 manifest = pure.run(top_neurons)
 ```
 
+## Detecting the number of virtual neurons
+
+The fixed two-cluster behavior remains available with `n_clusters=2`. To let
+PURE detect whether a source neuron contains one or several virtual neurons,
+use `n_clusters="auto"`:
+
+```python
+pure = CachedCRPPURE(
+    feature_visualization=feature_visualization,
+    output_path=OUTPUTS / "pure" / "resnet50_auto",
+    reference_mode="activation",
+    n_clusters="auto",
+    n_references=50,
+    max_auto_clusters=6,
+    min_cluster_size=3,
+    min_auto_silhouette=0.1,
+    batch_size=8,
+    store_images=True,
+)
+
+manifest = pure.run(top_neurons, overwrite=True)
+```
+
+Automatic mode fits KMeans for each valid count from 2 through
+`max_auto_clusters`. Candidates containing fewer than `min_cluster_size`
+references in any cluster are rejected, and the remaining candidate with the
+largest silhouette score is selected. If no candidate is valid, or if its
+silhouette is below `min_auto_silhouette`, PURE stores one virtual neuron.
+
+Artifacts now contain:
+
+- `requested_n_clusters`: the configured integer or `"auto"`;
+- `effective_n_clusters`: the number actually produced;
+- `clustering`: candidate scores, cluster sizes, selected silhouette, settings,
+  and a reason when automatic detection returns one cluster.
+
+Because clustering settings affect the artifact, an incompatible existing
+artifact is not silently reused. Pass `overwrite=True` or use a distinct
+`output_path` when switching between fixed and automatic clustering.
+
 Artifacts are written to
 `<output_path>/<layer>/neuron_<channel>.pt`. Each contains aligned reference
 indices, conditional PURE features, cluster labels, cluster centers, and the
