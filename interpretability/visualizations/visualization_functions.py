@@ -1,6 +1,8 @@
 import json
 import math
 from pathlib import Path
+import os
+from safetensors.torch import load_file
 
 from PIL import Image
 from matplotlib import pyplot as plt
@@ -60,7 +62,7 @@ def report_and_plot_cached_activation_scores(
             top_values: (L, K, N)
             reference_count: scalar
 
-        .pt:
+        .pt:     (top_k_per_layer is in this format)
             {
                 layer_name: {
                     neuron_id: activations,
@@ -145,7 +147,7 @@ def report_and_plot_cached_activation_scores(
         cache = torch.load(
             activation_cache_path,
             map_location="cpu",
-            weights_only=True,
+            weights_only=False,
         )
 
         for layer, layer_data in cache.items():
@@ -401,6 +403,57 @@ def report_and_plot_cached_activation_scores(
 
     return statistics
 
+
+def collect_act_stats_for_layers(
+        cache_dir:str,
+        aggr_func_name: str,
+        num_refs: str | int,
+        layer_names: list | str="all"
+) -> dict:
+    ''''
+    Returns a dict(layer_name: dict(neuron_id: act score))
+    '''
+    if layer_names == "all":
+        all_files = os.listdir(cache_dir)
+
+        files_to_read = []
+        layer_names = []
+
+
+        # choose only files with the needed aggr func and num. of refs
+        for file_name in all_files:
+            if f"{aggr_func_name}-{num_refs}-" in file_name:
+                files_to_read.append(file_name)
+
+                l_name = file_name.split("-")[2].replace(".safetensors", "")
+                layer_names.append(l_name)
+
+    else:
+        files_to_read = [
+            f"{aggr_func_name}-{num_refs}-"
+            + f"{layer_name}.safetensors" for layer_name in layer_names
+        ]
+
+    acts_dict = dict.fromkeys(layer_names, dict)
+
+    for file in os.listdir(cache_dir):
+
+        if file in files_to_read:
+            file_path = os.path.join(cache_dir, file)
+
+            for layer_name in layer_names:
+                if layer_name in file:
+
+                    current_layer = layer_name
+
+            cache = load_file(file_path)
+
+            acts = cache["activations"]  # num_neurons x num_refs
+            mean_acts_per_neuron = acts.mean(axis=1).tolist()
+
+            acts_dict[current_layer] = {i: mean_act for i, mean_act in enumerate(mean_acts_per_neuron)}
+
+    return acts_dict
 
 # Polysemanticity score distribution
 def report_polysem(
