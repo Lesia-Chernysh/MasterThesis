@@ -1060,7 +1060,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         )
 
 
-    def get_mask_and_crop(self, sample, layer, neuron_id, grid_h=None, grid_w=None, img_h= None, img_w = None, text_tokens_n=None):
+    def get_mask_and_crop(self, sample, layer, neuron_id, grid_h=None, grid_w=None, img_h= None, img_w = None, text_tokens_n=None, reference_position=None,):
         """
         Returns information necessary to create crops: original img path and bounding box.
         :param sample:
@@ -1075,10 +1075,64 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         """
 
         # find the position of the sample's id in the cache.sample_ids (shape=[n_neurons, n_samples])
-        img_pos = torch.where(self.actmax_cache.cache[layer].sample_ids[neuron_id] == sample) # in all dims
+        sample_id = int(
+            torch.as_tensor(sample).item()
+        )
 
-        #print(f"img pos: {img_pos}")
-        img_pos = int(img_pos[0]) # only in 0-th dim
+        cached_sample_ids = (
+            self.actmax_cache.cache[layer]
+            .sample_ids[neuron_id]
+        )
+
+        if reference_position is not None:
+            img_pos = int(
+                reference_position
+            )
+
+            if img_pos >= len(cached_sample_ids):
+                raise IndexError(
+                    f"Reference position {img_pos} exceeds "
+                    f"the cache length {len(cached_sample_ids)}."
+                )
+
+            cached_sample_id = int(
+                cached_sample_ids[
+                    img_pos
+                ].item()
+            )
+
+            if cached_sample_id != sample_id:
+                raise ValueError(
+                    "Reference order mismatch for "
+                    f"{layer}[{neuron_id}] at position "
+                    f"{img_pos}: selected sample={sample_id}, "
+                    f"cached sample={cached_sample_id}."
+                )
+
+        else:
+            matching_positions = torch.where(
+                cached_sample_ids == sample_id
+            )[0]
+
+            if matching_positions.numel() == 0:
+                raise KeyError(
+                    f"Sample {sample_id} is absent from "
+                    f"{layer}[{neuron_id}] cache. "
+                    f"Cached sample IDs: "
+                    f"{cached_sample_ids.tolist()}"
+                )
+
+            if matching_positions.numel() > 1:
+                print(
+                    f"Warning: sample {sample_id} occurs "
+                    f"{matching_positions.numel()} times in "
+                    f"{layer}[{neuron_id}]. "
+                    "Using its first occurrence."
+                )
+
+            img_pos = int(
+                matching_positions[0].item()
+            )
 
         # Load raw image
         image_path = self.dataset.dataset.samples[sample][0]  # image file path
@@ -1252,15 +1306,21 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                 print(f"creating crop_db for layer {layer}")
 
                 for channel_id, ref_samples in info.items():
-                    for sample in ref_samples:
-                        if sample == -1:
+                    for reference_position, sample in enumerate(
+                        ref_samples
+                    ):
+                        sample_id = int(
+                            torch.as_tensor(sample).item()
+                        )
+
+                        if sample_id == -1:
                             break
 
-                        # get crop coordinates and original image path/ id
                         img_path, bbox = self.get_mask_and_crop(
-                            sample,
+                            sample_id,
                             layer,
-                            channel_id
+                            channel_id,
+                            reference_position=reference_position,
                         )
 
                         # add crop to crop_info

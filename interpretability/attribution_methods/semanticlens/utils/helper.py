@@ -29,16 +29,22 @@ def restore_crop(img_path, bbox):
     return orig_img[ymin:ymax, xmin:xmax]
 
 # --------------------------- Metrics -----------------------------------------------------------------------------
-def get_polysem_score(concept_db: dict) -> dict:
+def get_polysem_score(concept_db: dict, threshold=5) -> dict:
     print("Computing polysemanticity scores per neuron in each layer...")
+    print(f"neurons with less than {threshold} ref samples will not be considered.")
     polysem_scores = {layer: {} for layer in concept_db}
 
+    skipped_count = 0
 
     for layer, neuron_info in concept_db.items():
         for neuron_id, embeddings in neuron_info.items():
             current_shape = concept_db[layer][neuron_id].shape # --> 10, 512
+            if current_shape[0] < threshold:
+              skipped_count += 1
+              continue
             polysem_scores[layer][neuron_id] = polysemanticity_score(concept_db[layer][neuron_id].view(-1, current_shape[0], current_shape[1]))
 
+    print(f"{skipped_count} neurons were skipped due to lack of reference samples.")
     return polysem_scores
 
 # -------------------------------------------------------------------------------------------------------------------------------------------------------
