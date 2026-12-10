@@ -3,6 +3,9 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModel
+from transformers.image_utils import (
+    ChannelDimension,
+)
 
 
 
@@ -171,36 +174,41 @@ class DINOv2(AbstractVisionModel):
 
         return embeddings
 
-    def preprocess(
-        self,
-        img: Image.Image | list[Image.Image],
-    ) -> torch.Tensor:
-        """
-        Preprocess PIL images for DINOv2.
-
-        Parameters
-        ----------
-        img : Image.Image or list[Image.Image]
-            Single image or list of images.
-
-        Returns
-        -------
-        torch.Tensor
-            Preprocessed images of shape (B, 3, H, W),
-            moved to the model's device.
-        """
-        if not isinstance(img, list):
+    def preprocess(self, img):
+        if not isinstance(
+                img,
+                (list, tuple),
+        ):
             img = [img]
 
-        img = [image.convert("RGB") for image in img]
+        rgb_images = []
+
+        for image_index, image in enumerate(
+                img
+        ):
+            image = image.convert("RGB")
+
+            if image.width <= 0 or image.height <= 0:
+                raise ValueError(
+                    f"Image {image_index} has invalid size "
+                    f"{image.size}."
+                )
+
+            rgb_images.append(image)
 
         inputs = self.preprocessor(
-            images=img,
+            images=rgb_images,
             return_tensors="pt",
+
+            # PIL images are converted to HWC arrays. Stating this
+            # explicitly avoids ambiguity for tiny shapes such as
+            # (3, 6, 3).
+            input_data_format=(
+                ChannelDimension.LAST
+            ),
         )
 
-        return inputs["pixel_values"].to(self.device)
-
+        return inputs
 
 class ConvNeXt(AbstractVisionModel):
     """
