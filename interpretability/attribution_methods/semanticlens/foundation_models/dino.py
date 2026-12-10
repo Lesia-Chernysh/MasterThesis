@@ -174,41 +174,33 @@ class DINOv2(AbstractVisionModel):
 
         return embeddings
 
+
     def preprocess(self, img):
-        if not isinstance(
-                img,
-                (list, tuple),
-        ):
+        if not isinstance(img, (list, tuple)):
             img = [img]
 
         rgb_images = []
 
-        for image_index, image in enumerate(
-                img
-        ):
+        for image_index, image in enumerate(img):
             image = image.convert("RGB")
 
             if image.width <= 0 or image.height <= 0:
                 raise ValueError(
-                    f"Image {image_index} has invalid size "
-                    f"{image.size}."
+                    f"Invalid image at batch position {image_index}: "
+                    f"size={image.size}"
                 )
 
             rgb_images.append(image)
 
+        # helps to avoid confusion, when the heights is equal to the number of channels
         inputs = self.preprocessor(
             images=rgb_images,
             return_tensors="pt",
-
-            # PIL images are converted to HWC arrays. Stating this
-            # explicitly avoids ambiguity for tiny shapes such as
-            # (3, 6, 3).
-            input_data_format=(
-                ChannelDimension.LAST
-            ),
+            input_data_format=ChannelDimension.LAST,
         )
 
-        return inputs
+        # Return BCHW tensor, not the complete BatchFeature.
+        return inputs["pixel_values"].to(self.device)
 
 class ConvNeXt(AbstractVisionModel):
     """
