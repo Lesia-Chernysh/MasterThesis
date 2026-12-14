@@ -580,6 +580,12 @@ class ActivationComponentVisualizer(AbstractComponentVisualizer):
             raise ValueError(f"Layer '{layer_name}' not found in model layers: {self.layer_names}")
 
 class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
+    """
+    A general class that can be used for component visualization of different models.
+    A changed version of the original CRP package to make the class applicable for different architectures.
+    Universality is reached by more abstract architecture and use of *adaptors* for each model.
+    """
+
     @torch.no_grad()
     def __init__(
             self,
@@ -598,6 +604,23 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             checkpoint_neuron_chunk_size=None,
             checkpoint_dir=None,
     ):
+        """
+
+        :param model: model object
+        :param dataset_model:
+        :param dataset_fm:
+        :param layer_names:
+        :param num_samples:
+        :param device:
+        :param adapter: an object of adapter class created in adapters/semanticlens/model_name.py
+        :param aggregate_fn:
+        :param cache_dir:
+        :param model_name: should be consistent through the project. Is used to find cache for the model.
+        :param activation_cache_device:
+        :param checkpoint_every:
+        :param checkpoint_neuron_chunk_size:
+        :param checkpoint_dir:
+        """
         if adapter is None:
             raise ValueError(
                 "CustomActivationComponentVisualizer "
@@ -638,16 +661,21 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         self.model_name = self.model.name
         self.component_ids = None
 
-        self.top_k_per_layer = None
-        self.top_k_max_samples = None
+        self.top_k_per_layer = None         # dict: top-k most activating neurons in the whole model:
+                                                         # dict(layer_name: dict(neuron_id: activation score)) --> cached
+        self.top_k_max_samples = None  # dict: n reference samples for the top-k neurons:
+                                                         # dict(layer_name: dict(neuron_id: list(refs ids)))  --> cached
 
-        self.crop_info = None
-        self.crop_db = None
-        self.neurons_crops_mapping = None
-        self.embeds = None
-        self.concept_db = None
+        self.crop_info = None  # is used to create crops of reference images based on the activation pattern of the neuron
+        self.crop_db = None    # list(dict(''image_id'': tensor; 'image_path': str, 'bbox': tuple, 'crop_id': int)) --> cached
+        self.neurons_crops_mapping = None  # dict(layer_name: dict(neuron_id: list(crops ids)))
+        self.embeds = None  # embeddings of all crops
+                                       # tensor: num_crops x hid_dim  --> cached
+        self.concept_db = None  # mapping between neurons and embeddings of their reference cropped imgs
+                                            # dict(layer_name: dict(neuron_id: embeddings))
+                                            # The embeddings have the shape num_ref_samples x hid_dim ! --> cached
 
-
+    # -------------------------------------- Helpers  --------------------------------------------------------
     def _init_cache_dir(self, cache_dir):
         """
         Initialize the cache directory for storing results.
@@ -666,8 +694,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             self._cache_root.mkdir(parents=True, exist_ok=True)
 
 
-    @torch.no_grad()
-    # override to pass the inputs in the form needed for ViLT and Qwen-VL
+    # -------------------------------------- Forward pass to cache activations ------------------
     @torch.no_grad()
     def _run(
             self,
@@ -744,6 +771,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                     total=len(dataloader),
                     desc="Collecting ActMax",
             )):
+                # VLs need a different form of input, so we use an adapter to create model-specific inputs
                 prepared_batch = self.adapter.prepare_loader_batch(
                     batch,
                     self.device,
@@ -753,7 +781,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                     prepared_batch
                 )
 
-                # Exactly one forward pass.
+                # Run forward pass
                 self.adapter.forward(
                     self.model,
                     prepared_batch,
@@ -770,7 +798,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                         ),
                     )
 
-        # Always save the final state.
+        # Save the final state.
         self.actmax_cache.store_checkpoint(
                     checkpoint_dir,
                     neuron_chunk_size=(
@@ -818,18 +846,13 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             self.actmax_cache.load(self.storage_dir)
             return self.actmax_cache.cache
         except FileNotFoundError:
-            '''try:
-                # TODO: change path if needed
-                self.actmax_cache.load("semanticlens_cache/CustomActivationComponentVisualizer/Subset-13079351281979546919510671421896698979616609685017560695586993513236229725530/Qwen2-VL-2B-Instruct")
-                print("Loaded act max from cache")
-                print("shape of actmax_cache", self.actmax_cache.cache['model.visual.blocks.12'].activations.shape)
-                return self.actmax_cache.cache
-            except:'''
             logger.debug(f"Activation maximization cache not found at {self.storage_dir}")
 
             return self._run(batch_size=batch_size, num_workers=num_workers)
 
-    # TODO: general. Also adapt for relevance scores?
+
+    # ---------------------------------- Further analysis -----------------------------------------
+    # TODO:  Also adapt for relevance scores?
     def find_top_act_neurons(
             self,
             topk_neurons: int,
@@ -930,12 +953,11 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
 
         act_max_cache = self.actmax_cache
 
-        # Collect activations from the different layers so that
-        # the neurons can be sorted globally.
+        # Collect activations from different layers so that the neurons can be sorted globally.
         activations_all_layers = []
 
-        # Store the number of neurons in each layer. This is later
-        # used to map global neuron indices back to local indices.
+        # Store the number of neurons in each layer.
+        # This is later used to map global neuron indices back to local indices.
         layers_lens = dict.fromkeys(
             act_max_cache.layer_names
         )
@@ -954,13 +976,13 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             dim=0,
         )
 
-        # compute the mean activation of each neuron over its maximally activating samples.
+        # compute the mean activation of each neuron over its maximally activating samples
         activations_mean = torch.mean(
             activations_all_layers,
             dim=1,
         )
 
-        # choose the globally most active neurons.
+        # choose globally most active neurons
         top_k = torch.topk(
             activations_mean,
             k=topk_neurons,
@@ -980,8 +1002,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         top_values = top_k.values[:k_actual]
         top_indices = top_k.indices[:k_actual]
 
-        # Map the global neuron indices back to their respective
-        # layers and local neuron indices.
+        # Map global neuron indices back to their respective layers and local neuron indices.
         top_k_per_layer = {
             layer_name: {}
             for layer_name in act_max_cache.layer_names
@@ -1005,8 +1026,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
 
         top_k_per_layer_filtered = {}
 
-        # Preserve the original filtering behavior: layers with
-        # only one selected neuron are excluded.
+        # Preserve the original filtering behaviour: layers with only one selected neuron are excluded.
         for layer, content in top_k_per_layer.items():
             if len(content) > 1:
                 top_k_per_layer_filtered[layer] = (
@@ -1060,21 +1080,19 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         )
 
 
-    def get_mask_and_crop(self, sample, layer, neuron_id, grid_h=None, grid_w=None, img_h= None, img_w = None, text_tokens_n=None, reference_position=None,):
+    # ----- Embedding reference samples ------
+    def get_mask_and_crop(self, sample, layer, neuron_id, reference_position=None,)->tuple:
         """
         Returns information necessary to create crops: original img path and bounding box.
-        :param sample:
-        :param layer:
-        :param neuron_id:
-        :param grid_h:
-        :param grid_w:
-        :param img_h:
-        :param img_w:
-        :param text_tokens_n:
-        :return:
+        Is used to create crops before embedding them and to visualize neurons with reference samples.
+
+        :param sample: crop / image id
+        :param layer: layer name
+        :param neuron_id: neuron / channel id
+        :return: tuple(image_path:str, bbox: tuple)
         """
 
-        # find the position of the sample's id in the cache.sample_ids (shape=[n_neurons, n_samples])
+        # Find the position of the sample's id in the cache.sample_ids (shape=[n_neurons, n_samples])
         sample_id = int(
             torch.as_tensor(sample).item()
         )
@@ -1134,18 +1152,19 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                 matching_positions[0].item()
             )
 
-        # Load raw image
+        #  1. Load raw image
         image_path = self.dataset.dataset.samples[sample][0]  # image file path
         try:
-                        orig_img = cv2.imread(image_path)
-                        orig_img = cv2.cvtColor(orig_img, cv2.COLOR_BGR2RGB)
-                        h_orig, w_orig, _ = orig_img.shape
+            orig_img = cv2.imread(image_path)
+            orig_img = cv2.cvtColor(orig_img, cv2.COLOR_BGR2RGB)
+            h_orig, w_orig, _ = orig_img.shape
         except Exception:
-                        # Fallback to dummy image if file doesn't exist
-                        print(f"Could not load {image_path}. Generating dummy image for testing.")
-                        orig_img = np.random.randint(0, 255, (600, 800, 3), dtype=np.uint8)
-                        h_orig, w_orig, _ = orig_img.shape
+            # Fallback to dummy image if file doesn't exist
+            print(f"Could not load {image_path}. Generating dummy image for testing.")
+            orig_img = np.random.randint(0, 255, (600, 800, 3), dtype=np.uint8)
+            h_orig, w_orig, _ = orig_img.shape
 
+        # 2. Load activations of the neuron for this image
         cached_activation = (
             self.actmax_cache.cache[layer]
             .activations_not_aggr[
@@ -1179,50 +1198,46 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         max_val = heatmap_2d.max()
         if max_val > 0:
             heatmap_2d = heatmap_2d / max_val
-        # -------------------------------
-        # Threshold on patch grid
-        # -------------------------------
 
+        # 3. Crop the image. The crop contains the biggest part of the images that includes all pixels exceeding the threshold
         threshold = THRESHOLD_ACT
-        #threshold = np.percentile(heatmap_2d, 50)
+        #threshold = np.percentile(heatmap_2d, 50)  # doesn't work that good
 
         binary_patch_mask = (heatmap_2d >= threshold).astype(np.uint8)
 
-        # Safety: make sure at least one patch exists
+        # Make sure at least one patch exists
         if binary_patch_mask.sum() == 0:
-                            top_k = 5
+            top_k = 5
 
-                            flat_idx = np.argsort(heatmap_2d.flatten())[-top_k:]
+            flat_idx = np.argsort(heatmap_2d.flatten())[-top_k:]
 
-                            binary_patch_mask = np.zeros_like(heatmap_2d, dtype=np.uint8)
+            binary_patch_mask = np.zeros_like(heatmap_2d, dtype=np.uint8)
 
-                            for idx in flat_idx:
-                                y, x = np.unravel_index(idx, heatmap_2d.shape)
-                                binary_patch_mask[y, x] = 1
+            for idx in flat_idx:
+                y, x = np.unravel_index(idx, heatmap_2d.shape)
+                binary_patch_mask[y, x] = 1
 
         # -------------------------------
         # Connected components on patches
         # -------------------------------
 
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
-                            binary_patch_mask,
-                            connectivity=8
-                    )
+            binary_patch_mask,
+            connectivity=8
+        )
 
         if num_labels > 1:
+            # largest non-background component
+            largest_label = (
+                1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+            )
 
-                            # largest non-background component
-                            largest_label = (
-                                    1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-                            )
-
-                            component_mask = (
-                                    labels == largest_label
-                            ).astype(np.uint8)
+            component_mask = (
+                labels == largest_label
+            ).astype(np.uint8)
 
         else:
-
-                            component_mask = binary_patch_mask
+            component_mask = binary_patch_mask
 
         # -------------------------------
         # Patch coordinates -> image coordinates
@@ -1233,25 +1248,25 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         # safety check
         if len(xs) == 0:
 
-                            # fallback to full image
-                            xmin, ymin = 0, 0
-                            xmax, ymax = w_orig, h_orig
+            # fallback to full image
+            xmin, ymin = 0, 0
+            xmax, ymax = w_orig, h_orig
 
         else:
-                            xmin_patch = xs.min()
-                            xmax_patch = xs.max()
+            xmin_patch = xs.min()
+            xmax_patch = xs.max()
 
-                            ymin_patch = ys.min()
-                            ymax_patch = ys.max()
+            ymin_patch = ys.min()
+            ymax_patch = ys.max()
 
-                            patch_w = w_orig / grid_w
-                            patch_h = h_orig / grid_h
+            patch_w = w_orig / grid_w
+            patch_h = h_orig / grid_h
 
-                            xmin = int(xmin_patch * patch_w)
-                            xmax = int((xmax_patch + 1) * patch_w)
+            xmin = int(xmin_patch * patch_w)
+            xmax = int((xmax_patch + 1) * patch_w)
 
-                            ymin = int(ymin_patch * patch_h)
-                            ymax = int((ymax_patch + 1) * patch_h)
+            ymin = int(ymin_patch * patch_h)
+            ymax = int((ymax_patch + 1) * patch_h)
 
 
         # -------------------------------
@@ -1264,18 +1279,24 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             interpolation=cv2.INTER_LINEAR
         )
 
-        heatmaps_dir = f"{OUTPUTS}/act_heatmaps/heatmaps_{self.model_name}"
-        os.makedirs(heatmaps_dir, exist_ok=True)
-        heatmap_uint8 = (np.clip(heatmap_resized, 0, 1) * 255).astype(np.uint8)
-        Image.fromarray(heatmap_uint8).convert("RGB").save(f"{heatmaps_dir}/{layer}_n{neuron_id}_s{sample}.jpeg")
+        # TODO: is it a good idea to store heatmaps? They can also be recreated. But it is a reasonable place to initiate heatmaps
+        #heatmaps_dir = f"{OUTPUTS}/act_heatmaps/heatmaps_{self.model_name}"
+        #os.makedirs(heatmaps_dir, exist_ok=True)
+        #heatmap_uint8 = (np.clip(heatmap_resized, 0, 1) * 255).astype(np.uint8)
+        #Image.fromarray(heatmap_uint8).convert("RGB").save(f"{heatmaps_dir}/{layer}_n{neuron_id}_s{sample}.jpeg")
 
         return image_path, (ymin, ymax, xmin, xmax)
 
-    # TODO: only for my application. Helper / in embedding file
+
     def create_crop_db(self) -> list:
         '''
-        Collect unique crops into one df for embedding
-        :param top_k_refs: dict(layer_name:str, dict(neuron_id:int, refs_ids:tensor))
+        Collect unique crops into one df for embedding.
+        Per default, embeds ONLY references of the top-k most activated neurons.
+        To embed neurons other than top-k, initialize an attribute top_k_max_samples of this class
+         that corresponds to the expected str.-re and contains the reference samples' ids of the chosen neurons.
+
+         top_k_max_samples: dict(layer_name:str, dict(neuron_id:int, refs_ids:tensor))
+
         :return:  [{ image_id: tensor,
                      image_path: str,
                      bbox: tuple,
@@ -1313,6 +1334,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
                             torch.as_tensor(sample).item()
                         )
 
+                        # samples_id -1 means that there is no further reference samples for the neuron, so we don't embed it
                         if sample_id == -1:
                             break
 
@@ -1384,6 +1406,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
 
         return crop_db
 
+
     def create_neuron_crops_mapping(self):
         if self.crop_db is None:
             self.crop_db = self.create_crop_db()
@@ -1440,6 +1463,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
             self.crop_db = self.create_crop_db()
         return [restore_crop(el["image_path"], el["bbox"]) for el in self.crop_db]
 
+
     @torch.inference_mode()
     def _embed_vision_dataset(
             self, fm, batch_size, top_k_refs, **kwargs
@@ -1480,6 +1504,7 @@ class CustomActivationComponentVisualizer(ActivationComponentVisualizer):
         assert len(embeds) == len(dataset)
 
         return embeds
+
 
     # override it to save embeddings when computed and load them from a file, if it already exists
     def _compute_concept_db(self, fm, top_k_refs, batch_size=32, **kwargs):
