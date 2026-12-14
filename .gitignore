@@ -1,0 +1,28 @@
+# IDE and editor settings
+.idea/
+.vscode/
+
+# Python cache and compiled files
+__pycache__/
+*.pyc
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+
+# Python virtual environments
+.venv/
+.venv314/
+
+# Local project directories
+/outputs/
+/tests/
+/visualizer/
+/experiments/
+
+# Model weights, tensors and embeddings
+*.safetensors
+*.pt
+*.pth
